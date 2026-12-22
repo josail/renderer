@@ -10,6 +10,6 @@ The tile generation process is as follows:
 5. The Java program Jrender creates new tiles and deletes old tiles.
 6. The tile server is updated.
 
-The renderer is a Java program to be found here: https://josm.openstreetmap.de/osmsvn/applications/editors/josm/plugins/seachart/jrender
+The renderer is a Java program to be found here: https://josm.openstreetmap.de/osmsvn/applications/editors/josm/plugins/SeaChart/jrender/
 
 The bash script requires that jrender.jar & jsearch.jar are in the "work" directory together with a link to a local instance of Overpass
