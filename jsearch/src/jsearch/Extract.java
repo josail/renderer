@@ -21,6 +21,8 @@ public class Extract {
 		HashMap<Long, Long> nodes = new HashMap<Long, Long>();
 		HashMap<Long, Long> ways = new HashMap<Long, Long>();
 		HashMap<Long, Long> rels = new HashMap<Long, Long>();
+		HashMap<Long, double[]> coords = new HashMap<Long, double[]>();
+		HashMap<Long, Shape.Way> shapes = new HashMap<Long, Shape.Way>();
 
 		ArrayList<String> buf = new ArrayList<String>();
 		BufferedReader in;
@@ -33,6 +35,8 @@ public class Extract {
 		double lon = 0;
 		long id = 0;
 		ArrayList<Long> refs = null;
+		ArrayList<Shape.Way> outers = null;
+		ArrayList<Shape.Way> inners = null;
 		boolean needed = false;
 		String ln;
 
@@ -53,6 +57,7 @@ public class Extract {
 							lon = Double.parseDouble(token.split("[\"\']")[1]);
 						}
 					}
+					coords.put(id, new double[] { lat, lon });
 					if ((lat > box.minlat) && (lat <= box.maxlat) && (lon > box.minlon) && (lon <= box.maxlon)) {
 						nodes.put(id, null);
 					}
@@ -74,6 +79,19 @@ public class Extract {
 					}
 					if (ln.contains("</way")) {
 						inWay = false;
+						// also without a node in the box: a segment crossing it or the centre of an area in it
+						ArrayList<double[]> pts = new ArrayList<double[]>();
+						for (Long nd : refs) {
+							pts.add(coords.get(nd));
+						}
+						for (int i = 1; !needed && (i < pts.size()); i++) {
+							needed = Shape.crosses(pts.get(i - 1), pts.get(i), box);
+						}
+						Shape.Way shape = Shape.way(refs, pts);
+						shapes.put(id, shape);
+						if (!needed && shape.closed()) {
+							needed = Shape.inside(Shape.centre(Collections.singletonList(shape)), box);
+						}
 						if (needed) {
 							for (Long nd : refs) {
 								nodes.put(nd, null);
@@ -107,12 +125,20 @@ public class Extract {
 							}
 						}
 						if ((role.equals("outer") || role.equals("inner")) && type.equals("way")) {
-							needed = ways.containsKey(ref);
+							needed |= ways.containsKey(ref);
 							refs.add(ref);
+							if (shapes.containsKey(ref)) {
+								(role.equals("outer") ? outers : inners).add(shapes.get(ref));
+							}
 						}
 					}
 					if (ln.contains("</relation")) {
 						inRel = false;
+						if (!needed) {
+							for (double[] centre : Shape.centres(outers, inners)) {
+								needed |= Shape.inside(centre, box);
+							}
+						}
 						if (needed) {
 							for (Long way : refs) {
 								ways.put(way, null);
@@ -127,6 +153,8 @@ public class Extract {
 						}
 					}
 					refs = new ArrayList<Long>();
+					outers = new ArrayList<Shape.Way>();
+					inners = new ArrayList<Shape.Way>();
 					needed = false;
 					if (!ln.contains("/>")) {
 						inRel = true;

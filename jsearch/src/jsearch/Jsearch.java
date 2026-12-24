@@ -74,6 +74,8 @@ public class Jsearch {
 			boolean inWay = false;
 			boolean inRel = false;
 			ArrayList<String> buf = new ArrayList<String>();
+			HashMap<Long, ArrayList<Long>> outers = new HashMap<Long, ArrayList<Long>>();
+			HashMap<Long, ArrayList<Long>> inners = new HashMap<Long, ArrayList<Long>>();
 			while ((ln = in.readLine()) != null) {
 				if (inOsm) {
 					if (inNode) {
@@ -119,6 +121,7 @@ public class Jsearch {
 								} else {
 									cways.put(ref, true);
 								}
+								(role.equals("outer") ? outers : inners).get(id).add(ref);
 							}
 						}
 						if (ln.contains("</relation")) {
@@ -132,6 +135,8 @@ public class Jsearch {
 						}
 						if (((next && nrels.containsKey(id)) || (!next && crels.containsKey(id))) && !ln.contains("/>")) {
 							inRel = true;
+							outers.put(id, new ArrayList<Long>());
+							inners.put(id, new ArrayList<Long>());
 						}
 					} else if (ln.contains("</osm")) {
 						buf.add(ln);
@@ -146,6 +151,8 @@ public class Jsearch {
 			in.close();
 			inOsm = false;
 			inWay = false;
+			HashMap<Long, ArrayList<Long>> refs = new HashMap<Long, ArrayList<Long>>();
+			long way = 0;
 			for (String line : buf) {
 				ln = line;
 				if (inOsm) {
@@ -156,6 +163,7 @@ public class Jsearch {
 									id = Long.parseLong(token.split("[\"\']")[1]);
 								}
 							}
+							refs.get(way).add(id);
 							if (next) {
 								nnodes.put(id, true);
 							} else {
@@ -173,6 +181,8 @@ public class Jsearch {
 						}
 						if (((next && nways.containsKey(id)) || (!next && cways.containsKey(id))) && !ln.contains("/>")) {
 							inWay = true;
+							way = id;
+							refs.put(way, new ArrayList<Long>());
 						}
 					} else if (ln.contains("</osm")) {
 						inOsm = false;
@@ -182,6 +192,7 @@ public class Jsearch {
 					inOsm = true;
 				}
 			}
+			HashMap<Long, double[]> coords = new HashMap<Long, double[]>();
 			for (String line : buf) {
 				ln = line;
 				if (ln.contains("<node")) {
@@ -197,6 +208,7 @@ public class Jsearch {
 						}
 					}
 					if ((next && nnodes.containsKey(id)) || (!next && cnodes.containsKey(id))) {
+						coords.put(id, new double[] { lat, lon });
 						int xtile = lon2xtile(lon, 12);
 						int ytile = lat2ytile(lat, 12);
 						z9s.put(((xtile / 8) * 512) + (ytile / 8), true);
@@ -210,6 +222,47 @@ public class Jsearch {
 						}
 					}
 				}
+			}
+			// tiles without a node nearby: along the segments of the ways and in the centre of the areas
+			TreeSet<Integer> tiles = new TreeSet<Integer>();
+			HashMap<Long, Shape.Way> shapes = new HashMap<Long, Shape.Way>();
+			for (Map.Entry<Long, ArrayList<Long>> entry : refs.entrySet()) {
+				ArrayList<double[]> pts = new ArrayList<double[]>();
+				for (long ref : entry.getValue()) {
+					pts.add(coords.get(ref));
+				}
+				for (int i = 1; i < pts.size(); i++) {
+					addSegment(tiles, pts.get(i - 1), pts.get(i));
+				}
+				Shape.Way shape = Shape.way(entry.getValue(), pts);
+				shapes.put(entry.getKey(), shape);
+				if (shape.closed()) {
+					double[] centre = Shape.centre(Collections.singletonList(shape));
+					addPoint(tiles, lon2x(centre[1]), lat2y(centre[0]));
+				}
+			}
+			for (long rel : outers.keySet()) {
+				ArrayList<Shape.Way> out = new ArrayList<Shape.Way>();
+				ArrayList<Shape.Way> inn = new ArrayList<Shape.Way>();
+				for (long ref : outers.get(rel)) {
+					if (shapes.containsKey(ref))
+						out.add(shapes.get(ref));
+				}
+				for (long ref : inners.get(rel)) {
+					if (shapes.containsKey(ref))
+						inn.add(shapes.get(ref));
+				}
+				for (double[] centre : Shape.centres(out, inn)) {
+					addPoint(tiles, lon2x(centre[1]), lat2y(centre[0]));
+				}
+			}
+			for (int t : tiles) {
+				int xtile = t / 4096;
+				int ytile = t % 4096;
+				z9s.put(((xtile / 8) * 512) + (ytile / 8), true);
+				z10s.put(((xtile / 4) * 1024) + (ytile / 4), true);
+				z11s.put(((xtile / 2) * 2048) + (ytile / 2), true);
+				z12s.put(t, true);
 			}
 			next = !next;
 		} while (next);
@@ -280,6 +333,41 @@ public class Jsearch {
 		}
 		
 		System.exit(0);
+	}
+
+	/* z12 tiles around a point: symbols and labels reach up to a quarter of a tile beyond it */
+	static void addPoint(Set<Integer> tiles, double x, double y) {
+		for (int i = (int) Math.floor(x - 0.25); i <= (int) Math.floor(x + 0.25); i++) {
+			for (int j = (int) Math.floor(y - 0.25); j <= (int) Math.floor(y + 0.25); j++) {
+				if ((j >= 0) && (j <= 4095))
+					tiles.add(((i + 4096) % 4096) * 4096 + j);
+			}
+		}
+	}
+
+	/* z12 tiles along a segment, only if its nodes are more than a tile apart */
+	static void addSegment(Set<Integer> tiles, double[] a, double[] b) {
+		if ((a == null) || (b == null) || (Math.abs(a[1] - b[1]) > 180))
+			return;
+		double x = lon2x(a[1]);
+		double y = lat2y(a[0]);
+		double dx = lon2x(b[1]) - x;
+		double dy = lat2y(b[0]) - y;
+		double length = Math.max(Math.abs(dx), Math.abs(dy));
+		if (length <= 1)
+			return;
+		int steps = (int) Math.ceil(length * 10);
+		for (int i = 0; i <= steps; i++) {
+			addPoint(tiles, x + (dx * i / steps), y + (dy * i / steps));
+		}
+	}
+
+	static double lon2x(double lon) {
+		return (lon + 180) / 360 * 4096;
+	}
+
+	static double lat2y(double lat) {
+		return (1 - Math.log(Math.tan(Math.toRadians(lat)) + 1 / Math.cos(Math.toRadians(lat))) / Math.PI) / 2 * 4096;
 	}
 
 	static int lon2xtile(double lon, int zoom) {
